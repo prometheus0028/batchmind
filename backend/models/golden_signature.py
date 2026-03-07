@@ -23,6 +23,7 @@ import pandas as pd
 import logging
 import warnings
 warnings.filterwarnings("ignore", category=UserWarning, module="lightgbm")
+warnings.filterwarnings("ignore", category=UserWarning, module="sklearn")
 
 logger = logging.getLogger(__name__)
 
@@ -181,6 +182,7 @@ _pareto_F = None
 
 
 def _ensure_pareto():
+    _ensure_surrogates()
     global _pareto_X, _pareto_F, _pareto_cache
     if _pareto_X is None:
         logger.info("Running constrained NSGA-II Pareto optimization...")
@@ -296,10 +298,12 @@ def compute_golden_signature(objectives: dict, label: str = None) -> dict:
 
 
 def get_all_signatures() -> list:
+    _ensure_signatures()
     return list(_golden_signatures.values())
 
 
 def get_pareto_data() -> list:
+    _ensure_signatures()
     _ensure_pareto()
     df = _get_data()
     historical = [
@@ -429,20 +433,39 @@ def bayesian_update_from_feedback(sig_id: str, param_values: dict) -> dict:
     }
 
 
-# ─── INIT ────────────────────────────────────────────────────────────────────
+# ─── LAZY INIT ───────────────────────────────────────────────────────────────
+# Train surrogates and compute signatures on first API call, not at import.
+# This works correctly with Uvicorn --reload on Windows.
 
-logger.info("Training surrogate models for NSGA-II...")
-_train_surrogates()
-logger.info("Computing constrained NSGA-II Pareto front...")
+_surrogates_ready = False
 init_signatures_done = False
-try:
-    _ensure_pareto()
-    compute_golden_signature({"quality": 1.0, "yield": 0, "energy": 0, "performance": 0}, "best_quality")
-    compute_golden_signature({"quality": 0, "yield": 0, "energy": 1.0, "performance": 0}, "best_energy")
-    compute_golden_signature({"quality": 0.4, "yield": 0.3, "energy": 0.2, "performance": 0.1}, "balanced")
-    compute_golden_signature({"quality": 0.3, "yield": 0.3, "energy": 0.3, "performance": 0.1}, "sustainability")
-    init_signatures_done = True
-except Exception as e:
-    logger.warning(f"Signature init error: {e}")
 
-logger.info(f"✅ Golden Signature ready. {len(_bayesian_trackers)} Bayesian trackers active.")
+
+def _ensure_surrogates():
+    """Lazy init: train LightGBM surrogates on first use."""
+    global _surrogates_ready
+    if _surrogates_ready:
+        return
+    logger.info("Training surrogate models for NSGA-II...")
+    _train_surrogates()
+    _surrogates_ready = True
+    logger.info("Surrogate models ready.")
+
+
+def _ensure_signatures():
+    """Lazy init: compute default golden signatures on first use."""
+    global init_signatures_done
+    if init_signatures_done:
+        return
+    _ensure_surrogates()
+    try:
+        _ensure_pareto()
+        compute_golden_signature({"quality": 1.0, "yield": 0, "energy": 0, "performance": 0}, "best_quality")
+        compute_golden_signature({"quality": 0, "yield": 0, "energy": 1.0, "performance": 0}, "best_energy")
+        compute_golden_signature({"quality": 0.4, "yield": 0.3, "energy": 0.2, "performance": 0.1}, "balanced")
+        compute_golden_signature({"quality": 0.3, "yield": 0.3, "energy": 0.3, "performance": 0.1}, "sustainability")
+        init_signatures_done = True
+    except Exception as e:
+        logger.warning(f"Signature init error: {e}")
+    logger.info(f"✅ Golden Signature ready. {len(_bayesian_trackers)} Bayesian trackers active.")
+
